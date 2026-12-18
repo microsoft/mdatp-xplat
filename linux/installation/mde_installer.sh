@@ -12,7 +12,7 @@
 #
 #============================================================================
 
-SCRIPT_VERSION="1.2.13" # MDE installer version set this to track the changes in the script used by tools like ansible, MDC etc.
+SCRIPT_VERSION="1.2.14" # MDE installer version set this to track the changes in the script used by tools like ansible, MDC etc.
 ASSUMEYES=-y
 CHANNEL=
 MDE_VERSION=
@@ -662,7 +662,7 @@ verify_supported_distros()
             $is_arm && log_warning "$os_not_supported_msg" || [[ "$VERSION" == 2 ]] || log_warning "$os_not_supported_msg"
             ;;
         azurelinux)
-            [[ "$VERSION" == 3 ]] || log_warning "$os_not_supported_msg"
+            [[ "$major" == 3 || "$major" == 4 ]] || log_warning "$os_not_supported_msg"
             ;;
         *)
             log_warning "[!] Warning: unsupported distro $DISTRO $VERSION"
@@ -1476,7 +1476,7 @@ handle_custom_installation()
     # Check that the directory exists and has the right access permission
     if [ ! -d "$INSTALL_PATH" ]; then
         log_info "[>] INSTALL_PATH=$INSTALL_PATH does not exist, creating it."
-        mkdir -p "$INSTALL_PATH" || script_exit "Failed to create directory $INSTALL_PATH" $ERR_INSTALL_PATH_SETUP
+        (umask 022 && mkdir -p "$INSTALL_PATH") || script_exit "Failed to create directory $INSTALL_PATH" $ERR_INSTALL_PATH_SETUP
     fi
     
     local installation_path="$INSTALL_PATH/microsoft_mdatp"
@@ -1484,7 +1484,7 @@ handle_custom_installation()
     chmod 755 "$installation_path" || script_exit "Failed to set permissions on $installation_path" $ERR_INSTALL_PATH_PERMISSIONS
     local mde_config_dir="${MDE_CONFIG_DIR:-/etc/opt/microsoft/mdatp}"
     local mde_config_path="$mde_config_dir/mde_path.json"
-    mkdir -p $mde_config_dir || script_exit "Failed to create directory mde_config_dir" $ERR_INSTALL_PATH_SETUP
+    (umask 022 && mkdir -p "$mde_config_dir") || script_exit "Failed to create directory mde_config_dir" $ERR_INSTALL_PATH_SETUP
 
     # Create a JSON file to set the installation path
     echo "{\"path\": \"$installation_path\"}" > $mde_config_path || script_exit "Failed to write installation path to JSON file" $ERR_INSTALL_PATH_SETUP
@@ -1493,8 +1493,8 @@ handle_custom_installation()
     # Create a symlink to the installation path
     local src_path="/opt/microsoft/mdatp"
     local target_path="$installation_path/opt/microsoft/mdatp"
-    mkdir -p "$(dirname "$src_path")" || script_exit "Failed to create directory for symlink source path" $ERR_INSTALL_PATH_SETUP
-    mkdir -p "$target_path" || script_exit "Failed to create directory for symlink target path" $ERR_INSTALL_PATH_SETUP
+    (umask 022 && mkdir -p "$(dirname "$src_path")") || script_exit "Failed to create directory for symlink source path" $ERR_INSTALL_PATH_SETUP
+    (umask 022 && mkdir -p "$target_path") || script_exit "Failed to create directory for symlink target path" $ERR_INSTALL_PATH_SETUP
     create_sym_link "$src_path" "$target_path" || script_exit "Failed to create symlink from $src_path to $target_path" $ERR_INSTALL_PATH_SETUP
 }
 
@@ -1560,7 +1560,7 @@ write_mdc_installation_state()
         "$(< "$state_file")" = "$contents" ]]; then
         return 0
     fi
-    if ! mkdir -p "$state_dir" || ! temporary_file=$(mktemp "$state_file.XXXXXX"); then
+    if ! (umask 022 && mkdir -p "$state_dir") || ! temporary_file=$(mktemp "$state_file.XXXXXX"); then
         log_error "[x] Unable to create MDC provisioning temporary file"
         return 1
     fi
@@ -1715,6 +1715,13 @@ install_on_mariner()
     log_info "[v] Installation complete!"
 }
 
+write_azure_linux_beta_repository()
+(
+    set -o pipefail
+    printf '[%s]\nname=Azure Linux 4.0 Beta Microsoft (insiders-slow)\nbaseurl=%s\nenabled=1\ngpgcheck=1\ngpgkey=%s\n' \
+        "$1" "$2" "$3" | install -m 0644 /dev/stdin "$4"
+)
+
 install_on_azurelinux()
 {
     local packages=()
@@ -1724,30 +1731,39 @@ install_on_azurelinux()
     retry_quietly 2 "dnf -y makecache" "[!] unable to refresh the repos properly"
 
     if [ -z "$SKIP_PMC_SETUP" ]; then 
-        # To use config-manager plugin, install dnf-plugins-core package
-        run_quietly "$PKG_MGR_INVOKER install dnf-plugins-core" "failed to install dnf-plugins-core"
+        if [[ "$VERSION" != 4* ]]; then
+            # To use config-manager plugin, install dnf-plugins-core package
+            run_quietly "$PKG_MGR_INVOKER install dnf-plugins-core" "failed to install dnf-plugins-core"
+        fi
 
         ### Configure the repository ###
         log_info "[>] configuring the repository"
 
-        if [ "$VERSION" = "4.0" ]; then
-            # Azure Linux 4.0 packages are currently published only to the
-            # insiders-slow beta repository on packages.microsoft.com. The repo
-            # is configured manually here (gpgkey is auto-imported by dnf on
-            # first use, consistent with how the azurelinux-repos-* packages
-            # provide trusted keys on Azure Linux 3).
+        if [[ "$VERSION" == 4* ]]; then
+            local beta_repo_name="azurelinux-4.0-beta-microsoft-${ARCHITECTURE}"
+            local beta_repo_file="/etc/yum.repos.d/${beta_repo_name}.repo"
+            local -a dnf_args=()
+            [[ -n "$ASSUMEYES" ]] && dnf_args+=("$ASSUMEYES")
 
-            if [ "$CHANNEL" != "insiders-slow" ]; then
-                script_exit "Invalid channel: $CHANNEL. Available channel for $DISTRO_FAMILY $VERSION is insiders-slow only." $ERR_INVALID_CHANNEL
-            fi
-
-            # Repo name/baseurl are architecture specific (x86_64 or aarch64).
-            local al4_repo_name="azurelinux-4.0-beta-microsoft-${ARCHITECTURE}"
-            local al4_repo_file="/etc/yum.repos.d/${al4_repo_name}.repo"
-            local al4_base_url="https://packages.microsoft.com/yumrepos/${al4_repo_name}/"
-            local ms_gpg_key="https://packages.microsoft.com/keys/microsoft.asc"
-
-            run_quietly "printf '[%s]\nname=Azure Linux 4.0 Beta Microsoft (insiders-slow)\nbaseurl=%s\nenabled=1\ngpgcheck=1\ngpgkey=%s\n' '$al4_repo_name' '$al4_base_url' '$ms_gpg_key' > '$al4_repo_file'" "unable to configure the Azure Linux 4.0 beta repository" $ERR_FAILED_REPO_SETUP
+            case "$CHANNEL" in
+                prod)
+                    local -a dnf_bootstrap_args=("${dnf_args[@]}")
+                    if [ -f "$beta_repo_file" ]; then
+                        dnf_bootstrap_args+=(--disablerepo="$beta_repo_name")
+                    fi
+                    run_quietly "$PKG_MGR" "unable to install azurelinux-repos" $ERR_FAILED_REPO_SETUP -- "${dnf_bootstrap_args[@]}" install azurelinux-repos dnf5-plugins
+                    run_quietly "$PKG_MGR" "unable to enable azurelinux-microsoft repo" $ERR_FAILED_REPO_SETUP -- "${dnf_bootstrap_args[@]}" config-manager setopt azurelinux-microsoft.enabled=1
+                    run_quietly rm "unable to remove the Azure Linux 4.0 beta repository" "$ERR_FAILED_REPO_SETUP" -- -f "$beta_repo_file"
+                    ;;
+                insiders-slow)
+                    run_quietly write_azure_linux_beta_repository "unable to configure the Azure Linux 4.0 beta repository" "$ERR_FAILED_REPO_SETUP" -- \
+                        "$beta_repo_name" "https://packages.microsoft.com/yumrepos/${beta_repo_name}/" \
+                        "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-azurelinux-\$releasever-\$basearch" "$beta_repo_file"
+                    ;;
+                *)
+                    script_exit "Invalid channel: $CHANNEL. Available channels for $DISTRO_FAMILY $VERSION are prod and insiders-slow." $ERR_INVALID_CHANNEL
+                    ;;
+            esac
         elif [ "$CHANNEL" = "prod" ]; then
             run_quietly "$PKG_MGR_INVOKER install azurelinux-repos-ms-non-oss" "unable to install azurelinux-repos-ms-non-oss"
             run_quietly "$PKG_MGR_INVOKER config-manager --enable azurelinux-official-ms-non-oss" "unable to enable ms-non-oss repo"
