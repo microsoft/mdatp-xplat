@@ -2,7 +2,7 @@
 Microsoft Defender Endpoint Log Parser for Linux.
 
 # About
-The LinuxMDEparser is a tool that allows you to export or parse MDE for Linux log files to Excel, making it easier to filter and search the logs. After collecting the MDE logs from any Linux machine, you can then run this tool on your Windows/Linux machine.
+The LinuxMDEparser is a tool that allows you to export or parse MDE for Linux log files to UTF-8 CSV, which can be opened in Excel, making it easier to filter and search the logs. After collecting the MDE logs from any Linux machine, you can then run this tool on your Windows/Linux machine.
 
 # Usage
 python3 main.py {Command} <option>
@@ -13,7 +13,7 @@ EX:
 
 `python3 main.py wdavhistory -h`
 
-Make sure you run it from the folder where the log file is located. Excel file will also be created in the same folder.
+Make sure you run it from the folder where the log file is located. The CSV is written in that folder only after a successful conversion. Fields that first appear in later records become additional columns; a missing field produces an empty cell. An empty, invalid, or unreadable input produces a nonzero exit status without replacing an existing CSV.
 
 Files are included when you collect the Linux - "mdatp diagnostic create" command in Linux, except for real_time_protection.json - this one needs to be collected locally in a terminal window:
 
@@ -32,14 +32,14 @@ optional arguments:
 Commands:
   {wdavhistory,real-time-protection}
                         Choose log filename to convert
-    wdavhistory         File can be found on var\opt\microsoft\mdatp\wdavhistory from MDE logs folder
+    wdavhistory         File can be found on /var/opt/microsoft/mdatp/wdavhistory from MDE logs folder
     real-time-protection
                         Troubleshoot performance issues for Microsoft Defender
 
 # Dependencies
-LinuxMDEparser will require you to install the following dependencies:
+Run from source with Python 3.7 or later. No third-party packages are required for conversion.
 
-Argparse - https://pypi.org/project/argparse/ --> `pip install argparse`
+Run the offline regression tests from this tool's folder with `python3 -m unittest -v test_converter`.
 
 # Compiling tool using pyinstaller
     
